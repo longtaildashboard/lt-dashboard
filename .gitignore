@@ -1,0 +1,12 @@
+_local_store/
+_site/
+_test_raw/
+store/
+__pycache__/
+*.xls
+*.xlsx
+*.zip
+
+# Office details: kept on this PC, never uploaded to the public repository
+HANDOFF*.md
+SETUP_GUIDE.md

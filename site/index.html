@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Long Tail Dashboard</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="lock" class="lock">
+  <form id="lockForm" class="lock-card">
+    <h1>Long Tail Dashboard</h1>
+    <p class="muted">Dispatch and sales of Long Tail SKUs: MU &rarr; Zonal Hub &rarr; Branch &rarr; Market.</p>
+    <label>Password<input id="pw" type="password" autocomplete="current-password" required autofocus></label>
+    <label class="check"><input id="remember" type="checkbox" checked> Remember on this device</label>
+    <button type="submit">Open</button>
+    <p id="lockMsg" class="err" role="alert"></p>
+  </form>
+</div>
+
+<div id="app" hidden>
+  <header class="top">
+    <div class="brand">
+      <strong>Long Tail Dashboard</strong>
+      <span id="updated" class="muted small"></span>
+    </div>
+    <div class="filters">
+      <label>Date<input id="fDate" type="date"></label>
+      <label>Zone<select id="fZone"><option value="">All zones</option></select></label>
+      <label>Branch<select id="fBranch"><option value="">All branches</option></select></label>
+      <label>Product<select id="fProduct"><option value="">All products</option></select></label>
+      <label class="grow">Search SKU<input id="fSearch" type="search" placeholder="code or name"></label>
+      <button id="logout" class="ghost" title="Forget the password on this device">Lock</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" role="status"></div>
+
+  <nav class="tabs" role="tablist">
+    <button data-tab="overview" class="on">Overview</button>
+    <button data-tab="branch">Zone &amp; Branch report</button>
+    <button data-tab="hub">Hub &rarr; Branch gaps</button>
+    <button data-tab="sku">Slow-selling SKUs</button>
+    <button data-tab="mu">MU &rarr; Hub gaps</button>
+    <button data-tab="chain">Where the chain breaks</button>
+    <button data-tab="explorer">SKU explorer</button>
+    <button data-tab="status">Data status</button>
+  </nav>
+
+  <main id="view"></main>
+  <footer class="muted small">Figures in cases. Month-to-date: a date shows the 1st of its month up to that date.
+    Same rules as the Long Tail desktop tool (fill-rate gap &lt; 70%, adherence gap &lt; 60%, stock &ge; 4.5 days, top 20).</footer>
+</div>
+<div id="tip" class="tip" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

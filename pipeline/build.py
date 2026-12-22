@@ -1,0 +1,346 @@
+"""Raw SAP exports -> one encrypted snapshot per day, plus an index for the dashboard.
+
+Every snapshot is month-to-date: the file of 5 Dec morning holds 1-4 Dec, so it is saved as 4 Dec.
+A snapshot keeps the cleaned rows as well as the four reports, so a file that arrives late (say the
+MU file a day after the zone files) is merged into the stored snapshot and the reports rebuilt.
+
+The report rules are lt_data.py, a copy of Tools/longtail_engine/lt_data.py. Change a rule there
+and copy the file here too.
+"""
+import base64
+import calendar
+import datetime as dt
+import gzip
+import hashlib
+import json
+import os
+import re
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+import lt_data as D
+import readers as R
+
+ITERATIONS = 250_000
+KEEP_DAILY_MONTHS = 3          # older months keep only their last snapshot (+ the daily trend in the index)
+
+
+# ---------------------------------------------------------------- encryption
+
+class Vault:
+    """AES-256-GCM. Key = PBKDF2-SHA256(password, salt). Browser decrypts with WebCrypto."""
+
+    def __init__(self, folder, password):
+        self.folder = folder
+        info_path = os.path.join(folder, 'keyinfo.json')
+        if os.path.exists(info_path):
+            info = json.load(open(info_path))
+            salt = base64.b64decode(info['salt'])
+        else:
+            salt = os.urandom(16)
+            info = {'salt': base64.b64encode(salt).decode(), 'iterations': ITERATIONS}
+        self.key = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, info['iterations'], 32)
+        check = hashlib.sha256(self.key).hexdigest()[:16]
+        if 'check' in info and info['check'] != check:
+            raise SystemExit('Wrong DASH_PASSWORD: it does not open the data already stored.')
+        info['check'] = check
+        os.makedirs(folder, exist_ok=True)
+        json.dump(info, open(info_path, 'w'))
+
+    def save(self, name, obj):
+        iv = os.urandom(12)
+        body = gzip.compress(json.dumps(obj, separators=(',', ':')).encode(), 9)
+        with open(os.path.join(self.folder, name), 'wb') as f:
+            f.write(b'LTD1' + iv + AESGCM(self.key).encrypt(iv, body, None))
+
+    def load(self, name, default=None):
+        path = os.path.join(self.folder, name)
+        if not os.path.exists(path):
+            return default
+        raw = open(path, 'rb').read()
+        return json.loads(gzip.decompress(AESGCM(self.key).decrypt(raw[4:16], raw[16:], None)))
+
+
+# ---------------------------------------------------------------- period of one export
+
+def _closing_date(grid):
+    for v in grid[2]:
+        h = ' '.join(str(v or '').split())
+        if h.upper().startswith('CLOSING'):
+            m = re.search(r'(\d{2})\.(\d{2})\.(\d{4})', h)
+            if m:
+                return dt.date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+    return None
+
+
+def _header_month(grid):
+    for v in grid[2]:
+        w = ' '.join(str(v or '').split()).upper().split()
+        if len(w) >= 2 and 'CMLY' not in w and re.fullmatch(r'20\d\d', w[-1]) and w[-2].lower() in D.MONTHS:
+            return D.MONTHS[w[-2].lower()], int(w[-1])
+    return None
+
+
+def period(name, grid, received=None):
+    """Work out 'as of' for one export, then let lt_data check it exactly as the desktop tool does.
+
+    The day comes from the file name if it has one ("till 4 Dec 2026"), else from the closing-stock date
+    in the column names: SAP dates that column with the last day loaded, which is also the last day of
+    sales in the file (a BI mail of 12 Dec holds sales and stock up to 11 Dec). Else the mail date - 1.
+    """
+    hm = _header_month(grid)
+    if not hm:
+        raise D.NotMade(f'"{name}": could not read the month from the column names.')
+    month, year = hm
+    said = D.parse_name(name)
+    stock = _closing_date(grid)
+    if said and said[1] and said[0] == month:
+        day = said[1]
+    else:
+        ref = stock or ((received or dt.date.today()) - dt.timedelta(days=1))
+        first = dt.date(year, month, 1)
+        last = dt.date(year, month, calendar.monthrange(year, month)[1])
+        if ref < first:
+            raise D.NotMade(f'"{name}" is for {calendar.month_abbr[month].upper()} {year} but its data runs only to '
+                            f'{ref:%d.%m.%Y}, before that month began. The previous month\'s last day is missing: '
+                            'ask BI to use "yesterday" as the key date, or mail that month\'s full file by hand.')
+        day = min(ref, last).day
+    synth = f'till {day} {calendar.month_abbr[month]} {year}'
+    per = D.period_of(grid, synth)
+    if stock and stock == per['as_of']:
+        per['warnings'] = [w for w in per['warnings'] if 'closing stock is dated' not in w]
+    else:
+        per['warnings'] = [w.replace(f'"{synth}"', f'"{name}" (read as {synth})') for w in per['warnings']]
+    per['as_of'] = per['as_of'].isoformat()
+    return per
+
+
+def mu_extra(grid):
+    """MU rows with the hub's own stock and pending figures, which lt_data does not keep."""
+    out = []
+    for r in grid:
+        code, hub, sku = (str(r[0] or '').strip(), str(r[1] or '').strip(), str(r[4] or '').strip())
+        if code in ('', 'Result', 'Sales Office (AR)') or hub in ('', 'Result') or sku in ('', 'Result'):
+            continue
+        out.append({'code': code, 'hub': hub, 'product': str(r[3] or '').strip(), 'sku': sku,
+                    'desc': ' '.join(str(r[5] or '').split()), 'hoplan': D.num(r[7]), 'alloc': D.num(r[8]),
+                    'disp': D.num(r[15]), 'transit': D.num(r[16]), 'pending': D.num(r[19]),
+                    'stock': D.num(r[20])})
+    return out
+
+
+# ---------------------------------------------------------------- snapshot
+
+Z_KEYS = ('zone', 'code', 'branch', 'product', 'sku', 'desc', 'plan', 'alloc', 'disp', 'inv', 'cmcy', 'cmly')
+M_KEYS = ('code', 'hub', 'product', 'sku', 'desc', 'hoplan', 'alloc', 'disp', 'transit', 'pending', 'stock')
+
+
+def _pack(rows, keys):
+    """Rows as arrays, strings replaced by numbers into one table: about a fifth of the size."""
+    strings, idx, out = [], {}, []
+    for r in rows:
+        if all(not r[k] for k in keys if not isinstance(r[k], str)):
+            continue                       # nothing in any figure: leave out
+        a = []
+        for k in keys:
+            v = r[k]
+            if isinstance(v, str):
+                if v not in idx:
+                    idx[v] = len(strings)
+                    strings.append(v)
+                a.append(idx[v])
+            else:
+                a.append(round(v, 2) if v % 1 else int(v))
+        out.append(a)
+    return {'keys': keys, 'strings': strings, 'rows': out}
+
+
+def _unpack(p):
+    s = p['strings']
+    keys = p['keys']
+    return [{k: (s[v] if isinstance(v, int) and k in ('zone', 'code', 'branch', 'product', 'sku', 'desc', 'hub')
+                 else float(v)) for k, v in zip(keys, a)} for a in p['rows']]
+
+
+def _clean(o):
+    if isinstance(o, float):
+        return round(o, 4)
+    if isinstance(o, dict):
+        return {k: _clean(v) for k, v in o.items()}
+    if isinstance(o, list):
+        return [_clean(v) for v in o]
+    return o
+
+
+def plan_filtered(rows):
+    """True if BI left out the rows without a sales plan. They are normally about a sixth of the rows
+    (17% in Nov 2026, against 0.2% in the filtered files of 21 Dec 2026)."""
+    return sum(not r['plan'] for r in rows) < 0.02 * len(rows)
+
+
+def build_reports(snap):
+    """Re-run the four reports on the stored rows. Called whenever a part of the snapshot changes."""
+    per = dict(snap['per'])
+    rows = _unpack(snap['zone']) if snap.get('zone') else []
+    warnings = list(snap['per']['warnings'])
+    rep = {}
+    zones = sorted({r['zone'] for r in rows})
+    if rows:
+        if len(zones) != 14:
+            warnings.append(f'The zone files hold {len(zones)} zones, not 14: '
+                            f'{"only one of the two zone files has come" if len(zones) < 14 else "check them"}.')
+        rep['branch'] = D.branch_report(rows, per)
+        if plan_filtered(rows):
+            warnings.append('NOT MADE - Hub to Branch Fill Rate: the zone files hold only SKUs with a sales plan. '
+                            'Most zonal hub rows have no plan, so hub stock and part of the allocation and dispatch '
+                            'are missing. Remove the "sales plan" filter / zero suppression in the BI schedule. '
+                            'Fill rates and "Where the chain breaks" for this day are not reliable.')
+        else:
+            rep['hub'] = D.hub_to_branch_fill(rows, per)
+        no_hub = sorted(set(zones) - {r['zone'] for r in rows if D.is_hub(r['branch'])})
+        if no_hub:
+            warnings.append(f'No zonal hub rows for: {", ".join(no_hub)}. Their MU to hub figures are left out.')
+        rep['sku'] = D.slow_selling(rows, per)
+    if snap.get('mu') and rows:
+        mper = dict(snap['mu_per'])
+        mu = [{k: r[k] for k in ('code', 'hub', 'product', 'sku', 'desc', 'alloc', 'disp')}
+              for r in _unpack(snap['mu'])]
+        warnings += [w for w in mper['warnings'] if w not in warnings]
+        if mper['as_of'] != per['as_of']:
+            warnings.append(f'The MU file is as on {mper["as_of"]}, the zone files as on {per["as_of"]}.')
+        try:
+            rep['mu'] = D.mu_to_hub_fill(mu, rows, mper, snap['sources'].get('mu', 'MU file'))
+        except D.NotMade as e:
+            warnings.append(f'NOT MADE - MU to Hub Fill Rate: {e}')
+    elif rows:
+        warnings.append('NOT MADE - MU to Hub Fill Rate: the MU to hub file for this day has not come.')
+    if not rows:
+        warnings.append('NOT MADE - zone and branch reports: the hub-to-branch (zone) files for this day have not come.')
+    snap['reports'] = _clean(rep)
+    snap['warnings'] = warnings
+    snap['zones'] = zones
+    return snap
+
+
+def summary(snap):
+    """Small per-zone totals for the index: the daily trend lines are drawn from these."""
+    f = snap['per']['factor']
+    out = {}
+    if snap.get('zone'):
+        for r in _unpack(snap['zone']):
+            z = out.setdefault(r['zone'], dict.fromkeys(('plan', 'alloc', 'disp', 'inv', 'cmcy', 'cmly',
+                                                          'mu_alloc', 'mu_disp'), 0.0))
+            for k in ('plan', 'cmcy', 'cmly'):
+                z[k] += r[k]
+            if not D.is_hub(r['branch']):
+                for k in ('alloc', 'disp', 'inv'):
+                    z[k] += r[k]
+    if snap.get('mu') and snap.get('zone'):
+        hubs = {r['code']: r['zone'] for r in _unpack(snap['zone']) if D.is_hub(r['branch'])}
+        for r in _unpack(snap['mu']):
+            z = out.get(hubs.get(r['code']))
+            if z is not None:
+                z['mu_alloc'] += r['alloc']
+                z['mu_disp'] += r['disp']
+    return {'as_of': snap['per']['as_of'], 'day': snap['per']['day'], 'in_month': snap['per']['in_month'],
+            'factor': f, 'full': snap['per']['full'], 'has_mu': bool(snap.get('mu')),
+            'warnings': snap['warnings'], 'built': snap['built'],
+            'zones': {k: {a: round(b) for a, b in v.items()} for k, v in sorted(out.items())}}
+
+
+# ---------------------------------------------------------------- store
+
+class Store:
+    def __init__(self, folder, password):
+        self.vault = Vault(folder, password)
+        self.index = self.vault.load('index.bin', {'dates': {}, 'log': []})
+
+    def log(self, text):
+        stamp = dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)
+        self.index['log'].insert(0, f'{stamp:%d.%m.%Y %H:%M} IST  {text}')
+        del self.index['log'][200:]
+        print(text)
+
+    def add(self, files, received=None):
+        """files: [(name, raw bytes)]. Returns the dates changed."""
+        parts = {}                                     # as_of -> {'zone': [...], 'mu': ...}
+        for name, raw in files:
+            try:
+                grids = list(R.grids_from_file(name, raw))
+            except Exception as e:                    # one bad file must not stop the rest
+                self.log(f'SKIPPED "{name}": could not read it ({e}).')
+                continue
+            for gname, grid in grids:
+                kind = R.kind_of(grid)
+                if not kind:
+                    self.log(f'SKIPPED "{gname}": not a Long Tail export (no Zone / Sales Office column).')
+                    continue
+                try:
+                    per = period(gname, grid, received)
+                except D.NotMade as e:
+                    self.log(f'SKIPPED {e}')
+                    continue
+                p = parts.setdefault(per['as_of'], {'zone': [], 'mu': None})
+                if kind == 'zone':
+                    p['zone'].append((gname, grid, per))
+                else:
+                    p['mu'] = (gname, grid, per)
+        changed = []
+        for as_of, p in sorted(parts.items()):
+            self._merge(as_of, p)
+            changed.append(as_of)
+        return changed
+
+    def _merge(self, as_of, p):
+        snap = self.vault.load(f'{as_of}.bin') or {'sources': {}, 'per': None, 'zone': None, 'mu': None}
+        if p['zone']:
+            new = []
+            names = []
+            per = p['zone'][0][2]
+            for gname, grid, gper in p['zone']:
+                new += D.zone_rows(grid)
+                names.append(gname)
+                per['warnings'] = per['warnings'] + [w for w in gper['warnings'] if w not in per['warnings']]
+            got = {r['zone'] for r in new}
+            old = [r for r in (_unpack(snap['zone']) if snap['zone'] else []) if r['zone'] not in got]
+            rows = old + new
+            for r in rows:
+                r['desc'] = ' '.join(r['desc'].split())
+            snap['zone'] = _pack(rows, Z_KEYS)
+            snap['per'] = per
+            snap['sources']['zone'] = sorted(set(snap['sources'].get('zone', []) + names))
+        if p['mu']:
+            gname, grid, mper = p['mu']
+            snap['mu'] = _pack(mu_extra(grid), M_KEYS)
+            snap['mu_per'] = mper
+            snap['sources']['mu'] = gname
+            if snap['per'] is None:
+                snap['per'] = dict(mper)
+        snap['built'] = (dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)).strftime('%d.%m.%Y %H:%M IST')
+        build_reports(snap)
+        self.vault.save(f'{as_of}.bin', snap)
+        self.index['dates'][as_of] = summary(snap)
+        bits = (['zone files: ' + ', '.join(snap['zones']) if snap.get('zone') else 'no zone files'] +
+                (['MU file'] if snap.get('mu') else ['no MU file']))
+        self.log(f'Loaded data as on {as_of}: {len(snap["zones"])} zones, {"; ".join(bits[1:])}.')
+
+    def prune(self, today=None):
+        today = today or dt.date.today()
+        cutoff = (today.replace(day=1) - dt.timedelta(days=31 * (KEEP_DAILY_MONTHS - 1))).replace(day=1)
+        by_month = {}
+        for d in self.index['dates']:
+            by_month.setdefault(d[:7], []).append(d)
+        for m, ds in by_month.items():
+            if m >= cutoff.isoformat()[:7]:
+                continue
+            for d in sorted(ds)[:-1]:
+                path = os.path.join(self.vault.folder, f'{d}.bin')
+                if os.path.exists(path):
+                    os.remove(path)
+                    self.index['dates'][d]['detail'] = False
+
+    def save(self):
+        for d, s in self.index['dates'].items():
+            s.setdefault('detail', os.path.exists(os.path.join(self.vault.folder, f'{d}.bin')))
+        self.index['updated'] = (dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)).strftime('%d.%m.%Y %H:%M IST')
+        self.vault.save('index.bin', self.index)

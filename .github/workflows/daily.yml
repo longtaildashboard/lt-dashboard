@@ -1,0 +1,87 @@
+# Reads the Long Tail data mails, adds them to the encrypted store and republishes the dashboard.
+# Runs at about 7:00, 9:00 and 12:00 IST (GitHub may start a few minutes late), and on demand.
+name: Update dashboard
+
+on:
+  schedule:
+    - cron: '30 1 * * *'     # 07:00 IST
+    - cron: '30 3 * * *'     # 09:00 IST (in case the mail came late)
+    - cron: '30 6 * * *'     # 12:00 IST
+  workflow_dispatch:
+    inputs:
+      days:
+        description: 'Read mails from how many past days (use 40 to load back-data)'
+        default: '7'
+  push:
+    branches: [main]
+    paths: ['site/**', 'pipeline/**', '.github/workflows/**']
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: dashboard
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Get the stored data (branch "data")
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir store && cd store
+          git init -q -b data
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git"
+          if git fetch -q --depth 1 origin data; then git checkout -q -B data FETCH_HEAD; else echo "First run: no stored data yet."; fi
+
+      - name: Read new mails
+        if: github.event_name != 'push'
+        env:
+          DASH_PASSWORD: ${{ secrets.DASH_PASSWORD }}
+          SCRIPT_URL: ${{ secrets.SCRIPT_URL }}
+          SCRIPT_KEY: ${{ secrets.SCRIPT_KEY }}
+          MAIL_USER: ${{ secrets.MAIL_USER }}
+          MAIL_APP_PASSWORD: ${{ secrets.MAIL_APP_PASSWORD }}
+          MAIL_SUBJECT: ${{ vars.MAIL_SUBJECT }}
+          MAIL_DAYS: ${{ github.event.inputs.days || '7' }}
+        run: cd pipeline && python run.py mail ../store
+
+      - name: Save the data (one commit, no history, so the repo stays small)
+        if: github.event_name != 'push'
+        run: |
+          cd store
+          git config user.name "dashboard-bot"
+          git config user.email "dashboard-bot@users.noreply.github.com"
+          git checkout -q --orphan next
+          echo '*.bin binary' > .gitattributes
+          git add -A
+          git commit -q -m "data $(date -u +%F_%H%M)"
+          git push -q -f origin next:data
+
+      - name: Build the site
+        run: |
+          test -f store/data/index.bin || { echo "No data yet: mail the files first."; exit 1; }
+          python pipeline/assemble.py store _site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
