@@ -31,7 +31,7 @@ const gapCls = (v, amberTop) => v == null ? '' : v < 0.25 ? 'bad' : v <= amberTo
 const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 
-// Tries three times, so a short network drop goes unnoticed. err.network marks "site not reachable".
+// Tries six times (about 10 seconds), so a short network drop goes unnoticed. err.network marks "site not reachable".
 async function get(name, cache) {
   for (let i = 0; ; i++) {
     try {
@@ -40,7 +40,7 @@ async function get(name, cache) {
       return await res.arrayBuffer();
     } catch (e) {
       if (!(e instanceof TypeError)) throw e;
-      if (i === 2) { const n = new Error('This network could not reach the dashboard website. The data is safe. Try again, or use another network such as mobile data.'); n.network = true; throw n; }
+      if (i === 5) { const n = new Error('This network could not reach the dashboard website. The data is safe. Try again, or use another network such as mobile data.'); n.network = true; throw n; }
       await new Promise(ok => setTimeout(ok, 700 * (i + 1)));
     }
   }
