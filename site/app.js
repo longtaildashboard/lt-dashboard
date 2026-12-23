@@ -31,17 +31,29 @@ const gapCls = (v, amberTop) => v == null ? '' : v < 0.25 ? 'bad' : v <= amberTo
 const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
 
+// Tries three times, so a short network drop goes unnoticed. err.network marks "site not reachable".
+async function get(name, cache) {
+  for (let i = 0; ; i++) {
+    try {
+      const res = await fetch(DATA + name, { cache });
+      if (!res.ok) throw new Error(`${name}: ${res.status}`);
+      return await res.arrayBuffer();
+    } catch (e) {
+      if (!(e instanceof TypeError)) throw e;
+      if (i === 2) { const n = new Error('This network could not reach the dashboard website. The data is safe. Try again, or use another network such as mobile data.'); n.network = true; throw n; }
+      await new Promise(ok => setTimeout(ok, 700 * (i + 1)));
+    }
+  }
+}
 async function deriveKey(password) {
-  const info = await (await fetch(DATA + 'keyinfo.json', { cache: 'no-store' })).json();
+  const info = JSON.parse(new TextDecoder().decode(await get('keyinfo.json', 'no-store')));
   const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
   const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: b64(info.salt), iterations: info.iterations }, base, 256);
   if (hex(await crypto.subtle.digest('SHA-256', bits)).slice(0, 16) !== info.check) throw new Error('Wrong password.');
   return bits;
 }
 async function load(name) {
-  const res = await fetch(DATA + name, { cache: 'no-cache' });
-  if (!res.ok) throw new Error(`${name}: ${res.status}`);
-  const raw = new Uint8Array(await res.arrayBuffer());
+  const raw = new Uint8Array(await get(name, 'no-cache'));
   const key = await crypto.subtle.importKey('raw', S.key, 'AES-GCM', false, ['decrypt']);
   const gz = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(4, 16) }, key, raw.slice(16));
   const text = await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
@@ -60,14 +72,16 @@ $('#lockForm').addEventListener('submit', async e => {
   e.preventDefault();
   $('#lockMsg').textContent = 'Opening…';
   try { await unlock($('#pw').value, $('#remember').checked); }
-  catch (err) { $('#lockMsg').textContent = err.message.includes('password') ? 'Wrong password.' : 'Could not open the data: ' + err.message; }
+  catch (err) { $('#lockMsg').textContent = err.network ? err.message : err.message.includes('password') ? 'Wrong password.' : 'Could not open the data: ' + err.message; }
 });
 $('#logout').addEventListener('click', () => { localStorage.removeItem('ltkey'); sessionStorage.removeItem('ltkey'); location.reload(); });
 (async () => {
   const saved = localStorage.getItem('ltkey') || sessionStorage.getItem('ltkey');
   if (!saved) return;
   S.key = b64(saved).buffer;
-  try { await start(); } catch { localStorage.removeItem('ltkey'); sessionStorage.removeItem('ltkey'); S.key = null; $('#lock').hidden = false; $('#app').hidden = true; }
+  try { await start(); } catch (e) {
+    if (e.network) { $('#lockMsg').textContent = e.message + ' Your password is still remembered: just refresh the page.'; return; }
+    localStorage.removeItem('ltkey'); sessionStorage.removeItem('ltkey'); S.key = null; $('#lock').hidden = false; $('#app').hidden = true; }
 })();
 
 /* ------------------------------------------------------------------ start */
@@ -123,7 +137,7 @@ async function selectDate(first) {
     if (s.warnings.length) banner.classList.add('warn');
     if (s.detail !== false) {
       try { S.snap = S.snaps[want] || (S.snaps[want] = await load(want + '.bin')); }
-      catch (e) { banner.innerHTML += `<br>Could not load the detail: ${esc(e.message)}`; }
+      catch (e) { banner.innerHTML += `<br><b>Details for this day did not load.</b> ${esc(e.message)} <button data-go="${want}">Try again</button>`; }
     } else banner.innerHTML += '<br>Detail for this older day has been archived: only zone totals and trend are kept. The month-end day still has full detail.';
   } else {
     banner.classList.add('bad');
