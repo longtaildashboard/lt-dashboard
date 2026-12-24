@@ -14,6 +14,7 @@ FILL_THRESHOLD = 0.7     # pFillThreshold
 SKU_THRESHOLD = 0.6      # pThreshold
 TOP_N = 20               # pTopN
 MIN_INV_DAYS = 4.5       # pMinInvDays
+HEADER_ROWS = 12         # rows searched for the column names
 
 MONTHS = {}
 for _i in range(1, 13):
@@ -41,7 +42,8 @@ def parse_name(name):
             continue
         day = year = None
         if i > 0:
-            m = re.fullmatch(r'(\d{1,2})(st|nd|rd|th)?', words[i - 1])
+            prev = words[i - 2] if i > 1 and words[i - 1] in ('st', 'nd', 'rd', 'th') else words[i - 1]
+            m = re.fullmatch(r'(\d{1,2})[a-z]{0,2}', prev)       # also a typed slip such as "23h"
             if m:
                 day = int(m.group(1))
         if i + 1 < len(words) and re.fullmatch(r'20\d\d', words[i + 1]):
@@ -60,7 +62,8 @@ def period_of(grid, name):
     if not said:
         raise NotMade(f'"{name}": no month in the file name (e.g. "till 30 Nov 2026" or "Nov 2026").')
     month, day, year = said
-    headers = [' '.join(_text(v).split()) for row in grid[:4] for v in row]
+    # some exports carry "Last Data Update" rows above the column names, so look further down
+    headers = [' '.join(_text(v).split()) for row in grid[:HEADER_ROWS] for v in row]
     labelled = []
     for h in headers:
         w = h.upper().split()
