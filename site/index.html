@@ -10,6 +10,7 @@
 <body>
 <div id="lock" class="lock">
   <form id="lockForm" class="lock-card">
+    <svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="url(#lg)"/><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b8cff"/><stop offset="1" stop-color="#2447c8"/></linearGradient></defs><path d="M9 11c1 11 7 17 22 18" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/><circle cx="13" cy="20.500" r="2.600" fill="#fff"/><circle cx="20.500" cy="26.500" r="2.600" fill="#fff"/><circle cx="31" cy="29" r="2.600" fill="#ffc44d"/></svg>
     <h1>Long Tail Dashboard</h1>
     <p class="muted">Dispatch and sales of Long Tail SKUs: MU &rarr; Zonal Hub &rarr; Branch &rarr; Market.</p>
     <label>Password<input id="pw" type="password" autocomplete="current-password" required autofocus></label>
@@ -22,30 +23,30 @@
 <div id="app" hidden>
   <header class="top">
     <div class="brand">
-      <strong>Long Tail Dashboard</strong>
-      <span id="updated" class="muted small"></span>
+      <svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="url(#lg2)"/><defs><linearGradient id="lg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b8cff"/><stop offset="1" stop-color="#2447c8"/></linearGradient></defs><path d="M9 11c1 11 7 17 22 18" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/><circle cx="13" cy="20.500" r="2.600" fill="#fff"/><circle cx="20.500" cy="26.500" r="2.600" fill="#fff"/><circle cx="31" cy="29" r="2.600" fill="#ffc44d"/></svg>
+      <div><strong>Long Tail Dashboard</strong><span id="updated"></span></div>
     </div>
-    <div class="filters">
+    <button id="logout" class="lockbtn" title="Forget the password on this device">Lock</button>
+  </header>
+  <div class="filterbar"><div class="filters">
       <label>Date<input id="fDate" type="date"></label>
       <label>Zone<select id="fZone"><option value="">All zones</option></select></label>
       <label>Branch<select id="fBranch"><option value="">All branches</option></select></label>
       <label>Product<select id="fProduct"><option value="">All products</option></select></label>
       <label class="grow">Search SKU<input id="fSearch" type="search" placeholder="code or name"></label>
-      <button id="logout" class="ghost" title="Forget the password on this device">Lock</button>
-    </div>
-  </header>
+  </div></div>
 
   <div id="banner" class="banner" role="status"></div>
 
   <nav class="tabs" role="tablist">
-    <button data-tab="overview" class="on">Overview</button>
-    <button data-tab="branch">Zone &amp; Branch report</button>
-    <button data-tab="hub">Hub &rarr; Branch gaps</button>
-    <button data-tab="sku">Slow-selling SKUs</button>
-    <button data-tab="mu">MU &rarr; Hub gaps</button>
-    <button data-tab="chain">Where the chain breaks</button>
-    <button data-tab="explorer">SKU explorer</button>
-    <button data-tab="status">Data status</button>
+    <button data-tab="overview" class="on"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 13h6V3H3zM11 17h6V9h-6zM3 17h6v-2H3zM11 7h6V3h-6z"/></svg>Overview</button>
+    <button data-tab="branch"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14M3 8h14M3 12h14M3 16h14"/></svg>Zone &amp; Branch report</button>
+    <button data-tab="hub"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h12M11 6l4 4-4 4"/></svg>Hub &rarr; Branch gaps</button>
+    <button data-tab="sku"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6l5 5 3-3 6 6M17 10v4h-4"/></svg>Slow-selling SKUs</button>
+    <button data-tab="mu"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 17V9l5 3V9l5 3V4h4v13z"/></svg>MU &rarr; Hub gaps</button>
+    <button data-tab="chain"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 12l4-4M7 9l-2 2a3 3 0 004 4l2-2M13 11l2-2a3 3 0 00-4-4L9 7"/></svg>Where the chain breaks</button>
+    <button data-tab="explorer"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M9 15A6 6 0 109 3a6 6 0 000 12zM13.500 13.500L17 17"/></svg>SKU explorer</button>
+    <button data-tab="status"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h12v12H4zM4 9h12M7 3v4M13 3v4"/></svg>Data status</button>
   </nav>
 
   <main id="view"></main>

@@ -81,6 +81,52 @@ def _header_month(grid):
     return None
 
 
+def rolled_over(grid):
+    """The last day of the old month, if the closing stock is dated that day but a heading already
+    names the next month (what BI may send on the 1st). Else None."""
+    stock = _closing_date(grid)
+    if not stock or (stock + dt.timedelta(days=1)).month == stock.month:
+        return None
+    nxt = stock + dt.timedelta(days=1)
+    for v in grid[2]:
+        w = ' '.join(str(v or '').split()).upper().split()
+        if len(w) >= 2 and 'CMLY' not in w and re.fullmatch(r'20\d\d', w[-1]) and w[-2].lower() in D.MONTHS \
+                and (int(w[-1]), D.MONTHS[w[-2].lower()]) == (nxt.year, nxt.month):
+            return stock
+    return None
+
+
+def same_month_figures(new, old, keys, fixed, running):
+    """Do these rows carry on from an earlier day of the same month? The plan (or allocation) of each row
+    stays as it was, and the month-to-date total has not dropped. A real new month fails both."""
+    was = {}
+    for r in old:
+        k = tuple(r[x] for x in keys)
+        was[k] = was.get(k, 0.0) + r[fixed]
+    now = {}
+    for r in new:
+        k = tuple(r[x] for x in keys)
+        now[k] = now.get(k, 0.0) + r[fixed]
+    base = sum(was.values())
+    before = sum(r[running] for r in old)
+    if base <= 0 or before <= 0:
+        return False
+    moved = sum(abs(now.get(k, 0.0) - was.get(k, 0.0)) for k in set(was) | set(now))
+    return moved <= 0.05 * base and sum(r[running] for r in new) >= 0.97 * before
+
+
+def relabel(grid, stock):
+    """The same grid with every month heading set to the closing-stock month (last year for CMLY)."""
+    head = []
+    for v in grid[2]:
+        w = ' '.join(str(v or '').split()).split()
+        if len(w) >= 2 and re.fullmatch(r'20\d\d', w[-1]) and w[-2].lower() in D.MONTHS:
+            year = stock.year - (1 if 'CMLY' in ' '.join(w).upper() else 0)
+            v = ' '.join(w[:-2] + [calendar.month_abbr[stock.month].upper(), str(year)])
+        head.append(v)
+    return grid[:2] + [head] + grid[3:]
+
+
 def period(name, grid, received=None):
     """Work out 'as of' for one export, then let lt_data check it exactly as the desktop tool does.
 
@@ -276,7 +322,14 @@ class Store:
                     self.log(f'SKIPPED "{gname}": not a Long Tail export (no Zone / Sales Office column).')
                     continue
                 try:
+                    said = D.parse_name(gname)
+                    stock = None if said and said[1] else rolled_over(grid)
+                    if stock:
+                        grid = self._month_end(gname, grid, kind, stock)
                     per = period(gname, grid, received)
+                    if stock:
+                        per['warnings'].append(f'"{gname}": its headings already name the next month, but its stock date '
+                                               f'and figures are those of {stock:%d.%m.%Y}, so it was read as that day.')
                 except D.NotMade as e:
                     self.log(f'SKIPPED {e}')
                     continue
@@ -290,6 +343,35 @@ class Store:
             self._merge(as_of, p)
             changed.append(as_of)
         return changed
+
+    def _month_end(self, name, grid, kind, stock):
+        """A file dated the last day of a month with next month's headings: use it only if its figures are
+        the old month's, judged against the last stored day of that month."""
+        month, last = f'{stock:%Y-%m}', stock.isoformat()
+        for d in sorted((d for d in self.index['dates'] if d[:7] == month and d < last), reverse=True):
+            snap = self.vault.load(f'{d}.bin') or {}
+            if not snap.get(kind):
+                continue
+            old = _unpack(snap[kind])
+            if kind == 'zone':
+                new = D.zone_rows(grid)
+                zones = {r['zone'] for r in new}
+                old = [r for r in old if r['zone'] in zones]
+                ok = same_month_figures(new, old, ('branch', 'sku'), 'plan', 'cmcy')
+            else:
+                ok = same_month_figures(mu_extra(grid), old, ('hub', 'sku'), 'alloc', 'disp')
+            if ok:
+                return relabel(grid, stock)
+            why = f'its plan and sales or dispatch do not carry on from {d}, so they are the new month\'s'
+            break
+        else:
+            why = f'no earlier day of {stock:%b %Y} is stored to compare it with'
+        self.index.setdefault('missed', {})[last] = (
+            f'BI sent files with stock dated {stock:%d.%m.%Y} but with the next month\'s figures. Export the full '
+            f'{stock:%B %Y} reports by hand, put "till {stock.day} {stock:%b %Y}" in the file names and mail them '
+            'with subject LT DATA.')
+        raise D.NotMade(f'"{name}": stock is dated {stock:%d.%m.%Y} but the headings name the next month, and {why}. '
+                        f'Mail the full {stock:%B %Y} export by hand.')
 
     def _merge(self, as_of, p):
         snap = self.vault.load(f'{as_of}.bin') or {'sources': {}, 'per': None, 'zone': None, 'mu': None}
@@ -320,6 +402,7 @@ class Store:
         build_reports(snap)
         self.vault.save(f'{as_of}.bin', snap)
         self.index['dates'][as_of] = summary(snap)
+        self.index.get('missed', {}).pop(as_of, None)
         bits = (['zone files: ' + ', '.join(snap['zones']) if snap.get('zone') else 'no zone files'] +
                 (['MU file'] if snap.get('mu') else ['no MU file']))
         self.log(f'Loaded data as on {as_of}: {len(snap["zones"])} zones, {"; ".join(bits[1:])}.')

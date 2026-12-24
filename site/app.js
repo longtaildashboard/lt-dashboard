@@ -144,6 +144,7 @@ async function selectDate(first) {
     const yday = addDays(today, -1);
     const why = want === yday && hourIST() < 9
       ? `It comes in this morning's data mail and should be here by about 7–9 AM.`
+      : S.index.missed?.[want] ? esc(S.index.missed[want])
       : want < START && !Object.keys(S.index.dates).some(d => d.startsWith(want.slice(0, 7))) ? 'The dashboard keeps data from 1 Dec 2026.'
       : `The data mail for this day was not received or could not be read (see Data status). Because the figures are month-to-date, this day cannot be rebuilt from other days.`;
     const prev = Object.keys(S.index.dates).filter(d => d < want && d >= monthStart).sort().pop();
@@ -228,6 +229,41 @@ function measures(t, per) {
 const badge = (v, good = 0.8, bad = 0.78) => { const c = cls(v, good, bad); return v == null ? '' : `<span class="badge ${c || 'mid'}">${c === 'good' ? '▲ on target (≥ 80%)' : c === 'bad' ? '▼ below 78%' : '● just under 80%'}</span>`; };
 
 /* ------------------------------------------------------------------ overview */
+/* a headline figure with a ring that fills up to 100%; the notch on the ring is the 80% target */
+function kpi(label, scope, v, badgeHtml, key, f, lines) {
+  const C = 2 * Math.PI * 30, c = cls(v), col = c === 'good' ? 'var(--good)' : c === 'bad' ? 'var(--bad)' : 'var(--warn)';
+  const a = 0.8 * 2 * Math.PI - Math.PI / 2, pt = r => `${(38 + r * Math.cos(a)).toFixed(1)}" y$="${(38 + r * Math.sin(a)).toFixed(1)}`;
+  const ring = v == null ? '' : `<svg class="ring" viewBox="0 0 76 76" role="img" aria-label="${pc(v)}, target 80%"><circle cx="38" cy="38" r="30" class="track"/>
+    <circle cx="38" cy="38" r="30" stroke="${col}" stroke-dasharray="${Math.max(0, Math.min(v, 1)) * C} ${C}" transform="rotate(-90 38 38)"/>
+    <line x1="${pt(24).replace('y$', 'y1')}" x2="${pt(36).replace('y$', 'y2')}"/></svg>`;
+  return `<div class="kpi"><div class="label">${label}<small>${esc(scope)}</small></div>
+    <div class="kpi-main"><div><div class="big">${pc(v)}</div>${badgeHtml}${v == null ? '' : change(key, f)}</div>${ring}</div>
+    <div class="rows">${lines.filter(Boolean).map(([a, b]) => `<span>${a}</span><span>${n0(b)}</span>`).join('')}</div></div>`;
+}
+/* points gained or lost since the previous loaded day of the month (zone or All India only) */
+function change(key, f) {
+  if (f.branch || f.product || f.q) return '';
+  const want = $('#fDate').value, prev = Object.keys(S.index.dates).filter(d => d < want && d.slice(0, 7) === want.slice(0, 7)).sort().pop();
+  if (!prev || (key === 'mu_fill' && !S.index.dates[prev].has_mu)) return '';
+  const now = zoneSum(S.index.dates[want], f.zone)[key], was = zoneSum(S.index.dates[prev], f.zone)[key];
+  if (now == null || was == null) return '';
+  const p = Math.round((now - was) * 1000) / 10;
+  return `<div class="delta">${p > 0 ? '▲ +' : p < 0 ? '▼ −' : '● '}${Math.abs(p).toFixed(1)} pts since ${+prev.slice(8)} ${MON[+prev.slice(5, 7) - 1]}</div>`;
+}
+/* one line per question a manager asks first */
+function glance(el, items, what) {
+  const by = k => items.filter(i => i[k] != null).sort((a, b) => b[k] - a[k]);
+  const a = by('adh'), b = by('fill');
+  if (a.length < 2) { el.innerHTML = ''; return; }
+  const card = (icon, head, text) => `<div><i>${icon}</i><p><b>${head}</b>${text}</p></div>`;
+  const name = (i, k) => `${esc(i.label)} (${pc(i[k])})`;
+  const ok = a.filter(i => i.adh >= 0.8).length, low = a.slice(-3).reverse();
+  const short = [...a].sort((x, y) => (y.exp_sales - y.cmcy) - (x.exp_sales - x.cmcy))[0];
+  el.innerHTML = card('🎯', `${ok} of ${a.length} ${what} at 80% or more`, `Best: ${name(a[0], 'adh')}`) +
+    card('⚠️', 'Lowest sales vs plan', low.map(i => name(i, 'adh')).join(', ')) +
+    (short.exp_sales > short.cmcy ? card('📦', 'Most cases short of plan', `${esc(short.label)}: ${n0(short.exp_sales - short.cmcy)} cases`) : '') +
+    (b.length > 1 ? card('🚚', 'Lowest hub → branch fill', b.slice(-3).reverse().map(i => name(i, 'fill')).join(', ')) : '');
+}
 function viewOverview(view, f) {
   const per = S.snap.per, { z, m } = rows();
   const zf = z.filter(r => match(r, f)), mf = m.filter(r => match(r, f, false));
@@ -236,15 +272,14 @@ function viewOverview(view, f) {
   const part = !per.full;
   view.innerHTML = `
   <div class="kpis">
-    <div class="kpi"><div class="label">Sales vs plan · ${esc(scope)}</div><div class="big">${pc(k.adh)}</div>${badge(k.adh)}
-      <div class="rows"><span>Plan (month)</span><span>${n0(k.plan)}</span>${part ? `<span>Expected so far</span><span>${n0(k.exp_sales)}</span>` : ''}<span>Actual sales</span><span>${n0(k.cmcy)}</span><span>Same month last year (CMLY)</span><span>${n0(k.cmly)}</span></div></div>
-    <div class="kpi"><div class="label">Zonal hub → branch fill rate</div><div class="big">${pc(k.fill)}</div>${badge(k.fill)}
-      <div class="rows"><span>Allocation</span><span>${n0(k.alloc)}</span>${part ? `<span>Expected dispatch</span><span>${n0(k.exp_disp)}</span>` : ''}<span>Actual dispatch</span><span>${n0(k.disp)}</span></div></div>
-    <div class="kpi"><div class="label">MU → zonal hub fill rate${f.branch ? ' · whole zone' : ''}</div><div class="big">${S.snap.mu ? pc(k.mu_fill) : '–'}</div>${S.snap.mu ? badge(k.mu_fill) : '<span class="badge mid">MU file not in</span>'}
-      <div class="rows"><span>Allocation</span><span>${n0(k.mu_alloc)}</span>${part ? `<span>Expected dispatch</span><span>${n0(k.mu_exp)}</span>` : ''}<span>Actual dispatch</span><span>${n0(k.mu_disp)}</span></div></div>
-    <div class="kpi"><div class="label">Branch stock</div><div class="big">${d1(k.inv_days)} <span class="small muted">days</span></div>${k.inv_days == null ? '' : `<span class="badge ${k.inv_days <= 13 ? 'good' : k.inv_days > 17 ? 'bad' : 'mid'}">${k.inv_days <= 13 ? '▲ healthy' : k.inv_days > 17 ? '▼ too much stock' : '● watch'}</span>`}
+    ${kpi(`Sales vs plan`, scope, k.adh, badge(k.adh), 'adh', f, [['Plan (month)', k.plan], part && ['Expected so far', k.exp_sales], ['Actual sales', k.cmcy], ['Same month last year', k.cmly]])}
+    ${kpi('MU → zonal hub fill', f.branch ? 'whole zone' : scope, S.snap.mu ? k.mu_fill : null, S.snap.mu ? badge(k.mu_fill) : '<span class="badge mid">MU file not in</span>', 'mu_fill', f, [['Allocation', k.mu_alloc], part && ['Expected dispatch', k.mu_exp], ['Actual dispatch', k.mu_disp]])}
+    ${kpi('Zonal hub → branch fill', scope, k.fill, badge(k.fill), 'fill', f, [['Allocation', k.alloc], part && ['Expected dispatch', k.exp_disp], ['Actual dispatch', k.disp]])}
+    <div class="kpi"><div class="label">Branch stock<small>${esc(scope)}</small></div><div class="kpi-main"><div><div class="big">${d1(k.inv_days)}<span class="unit"> days</span></div>
+      ${k.inv_days == null ? '' : `<span class="badge ${k.inv_days <= 13 ? 'good' : k.inv_days > 17 ? 'bad' : 'mid'}">${k.inv_days <= 13 ? '▲ healthy' : k.inv_days > 17 ? '▼ too much stock' : '● watch'}</span>`}</div></div>
       <div class="rows"><span>Stock in cases</span><span>${n0(k.inv)}</span><span>Days = stock ÷ plan × ${per.in_month}</span><span></span></div></div>
   </div>
+  <div id="glance" class="glance"></div>
   <div class="grid2">
     <div class="card"><h2 id="rankTitle"></h2><h3>Adherence to Long Tail sales plan. Green ≥ 80%, red &lt; 78%.</h3><div id="rankAdh"></div></div>
     <div class="card"><h2 id="rankTitle2"></h2><h3>Zonal hub → branch fill rate. Green ≥ 80%, red &lt; 78%.</h3><div id="rankFill"></div></div>
@@ -261,7 +296,8 @@ function viewOverview(view, f) {
   groups = {};
   zf.forEach(r => { const g = key(r); if (f.zone && !f.branch && isHub(r.branch)) return; (groups[g] = groups[g] || []).push(r); });
   const items = Object.entries(groups).map(([g, rs]) => ({ label: g, ...measures(totals(rs, []), per) }));
-  $('#rankTitle').textContent = title; $('#rankTitle2').textContent = title;
+  glance($('#glance'), items, f.branch ? 'products' : f.zone ? 'branches' : 'zones');
+  $('#rankTitle').textContent = title + ': sales vs plan'; $('#rankTitle2').textContent = title + ': hub → branch fill';
   hbars($('#rankAdh'), items.filter(i => i.adh != null).sort((a, b) => b.adh - a.adh), 'adh',
     i => `Plan ${n0(i.plan)}<br>${part ? `Expected ${n0(i.exp_sales)}<br>` : ''}Actual ${n0(i.cmcy)}`, f.zone ? null : drillZone);
   hbars($('#rankFill'), items.filter(i => i.fill != null).sort((a, b) => b.fill - a.fill), 'fill',
@@ -344,7 +380,7 @@ function gapView(view, f, kind) {
     mu: { title: `MU TO HUB – SLOW FILL RATE SKUs: TOP 20 PER PRODUCT PER ZONAL HUB – ${asOn}`, note: 'SKUs whose MU → zonal hub fill rate is under 70%. Red &lt; 25%, amber 25–50%.', amber: 0.5,
       cols: [['Product', 'product', 't'], ['Zonal hub', 'hub', 't'], ['SKU code', 'sku', 't'], ['SKU description', 'desc', 't wrap'], ['LT sales plan', 'plan'], ['MU → hub allocation', 'alloc'], ...(part ? [['Expected dispatch', 'expected']] : []), ['Actual dispatch', 'disp'], ['Fill rate', 'ratio', 'gap']] },
   }[kind];
-  if (!data) { view.innerHTML = `<div class="card empty">This report was not made for this day. ${kind === 'mu' ? 'The MU to hub file has not come.' : ''} See Data status.</div>`; return; }
+  if (!data) { view.innerHTML = `<div class="card empty">This report was not made for this day. ${kind === 'mu' && !S.snap.mu ? 'The MU to hub file has not come.' : 'Zonal hub rows are missing from the BI files.'} See Data status.</div>`; return; }
   const hubZone = rows().z.reduce((a, r) => (isHub(r.branch) && (a[r.code] = r.zone), a), {});
   const rs = data.map(r => kind === 'mu' ? { ...r, zone: hubZone[r.code] } : r).filter(r => match(r, f, kind === 'sku'));
   const counts = { bad: rs.filter(r => r.ratio < 0.25).length, amber: rs.filter(r => r.ratio >= 0.25 && r.ratio <= conf.amber).length };
@@ -475,7 +511,7 @@ function table(el, id, cols, data, o = {}) {
   if (!data.length) { el.innerHTML = '<div class="empty">Nothing here: no rows match.</div>'; return; }
   el.innerHTML = (o.noExport ? '' : `<div class="toolbar"><span class="spacer"></span>${o.limit && rs.length > o.limit ? `<span class="muted small">first ${o.limit} of ${rs.length} shown; export has all</span>` : ''}<button class="ghost xl">Download Excel</button>${o.splitBy ? `<button class="ghost xs">One file per ${o.splitBy}</button>` : ''}</div>`) +
     `<div class="tablewrap"><table><thead><tr>${cols.map(([h, k, t]) => `<th class="${(t || '').startsWith('t') ? 't' : ''}" data-k="${k}">${esc(h)}${st && st.k === k && S.sort[id] ? (st.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead><tbody>` +
-    shown.map((r, i) => `<tr data-i="${i}" class="${o.rowClass ? o.rowClass(r) : ''}">${cols.map(([, k, t]) => `<td class="${cellCls(r[k], k, t)}${o.onRow && cols[0][1] === k ? ' click' : ''}">${fmt(r[k], t)}</td>`).join('')}</tr>`).join('') + '</tbody></table></div>';
+    shown.map((r, i) => `<tr data-i="${i}" class="${o.rowClass ? o.rowClass(r) : ''}">${cols.map(([, k, t]) => `<td class="${cellCls(r[k], k, t)}${o.onRow && cols[0][1] === k ? ' click' : ''}">${/good|bad|amber/.test(cellCls(r[k], k, t)) ? `<span class="pill">${fmt(r[k], t)}</span>` : fmt(r[k], t)}</td>`).join('')}</tr>`).join('') + '</tbody></table></div>';
   el.querySelectorAll('th').forEach(th => th.addEventListener('click', () => { const k = th.dataset.k, cur = S.sort[id]; S.sort[id] = { k, dir: cur && cur.k === k ? -cur.dir : (typeof data[0][k] === 'string' ? 1 : -1) }; table(el, id, cols, data, o); }));
   if (o.onRow) el.querySelectorAll('tbody tr').forEach(tr => tr.addEventListener('click', () => o.onRow(shown[+tr.dataset.i])));
   const xl = el.querySelector('.xl'); if (xl) xl.addEventListener('click', () => exportXlsx([[o.name || id, rs]], cols, o));
@@ -511,7 +547,7 @@ const hideTip = () => tip.hidden = true;
 /* horizontal bars, one per group, coloured by status; 80% target line */
 function hbars(el, items, key, extra, onClick) {
   if (!items.length) { el.innerHTML = '<div class="empty">No figures.</div>'; return; }
-  const W = 560, rowH = 22, padL = 150, padR = 56, H = items.length * rowH + 26;
+  const W = 560, rowH = 26, padL = 150, padR = 56, H = items.length * rowH + 26;
   const max = Math.max(1.2, ...items.map(i => i[key]));
   const x = v => padL + (W - padL - padR) * Math.min(v, max) / max;
   let s = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img">`;
@@ -520,9 +556,9 @@ function hbars(el, items, key, extra, onClick) {
     const v = it[key], y = i * rowH + 4, c = cls(v);
     const col = c === 'good' ? 'var(--good)' : c === 'bad' ? 'var(--bad)' : 'var(--warn)';
     s += `<g class="bar" data-i="${i}" style="cursor:${onClick ? 'pointer' : 'default'}"><rect x="0" y="${y - 2}" width="${W}" height="${rowH}" fill="transparent"/>
-      <text class="lab" x="${padL - 8}" y="${y + 12}" text-anchor="end">${esc(it.label.length > 22 ? it.label.slice(0, 21) + '…' : it.label)}</text>
-      <rect x="${padL}" y="${y + 3}" width="${Math.max(2, x(v) - padL)}" height="${rowH - 8}" rx="4" fill="${col}"/>
-      <text class="lab" x="${x(v) + 5}" y="${y + 12}">${pc(v)}</text></g>`;
+      <text class="lab" x="${padL - 8}" y="${y + 14}" text-anchor="end">${esc(it.label.length > 22 ? it.label.slice(0, 21) + '…' : it.label)}</text>
+      <rect x="${padL}" y="${y + 4}" width="${x(1) - padL}" height="12" rx="4" fill="var(--track)"/><rect x="${padL}" y="${y + 4}" width="${Math.max(2, x(v) - padL)}" height="12" rx="4" fill="${col}"/>
+      <text class="lab val" x="${Math.max(x(v), x(1)) + 7}" y="${y + 14}">${pc(v)}</text></g>`;
   });
   s += `<line x1="${x(0.8)}" x2="${x(0.8)}" y1="0" y2="${H - 18}" stroke="var(--text-2)" stroke-width="1.5"/><text x="${x(0.8)}" y="${H - 4}" text-anchor="middle" class="lab">80%</text></svg>`;
   el.innerHTML = `<div class="legend"><span><i style="background:var(--good)"></i>≥ 80%</span><span><i style="background:var(--warn)"></i>78–80%</span><span><i style="background:var(--bad)"></i>&lt; 78%</span>${onClick ? '<span>Click a bar to open it</span>' : ''}</div>` + s;
@@ -536,7 +572,7 @@ function hbars(el, items, key, extra, onClick) {
 
 /* month-to-date lines on one % axis */
 function lineChart(el, series, dim, ms) {
-  const W = 900, H = 260, L = 44, R = 130, T = 12, B = 26;
+  const W = Math.max(560, Math.min(1300, el.clientWidth || 900)), H = 280, L = 44, R = 170, T = 12, B = 26;
   const all = series.flatMap(s => s.pts.map(p => p[1])).filter(v => v != null && isFinite(v));
   const top = Math.max(1.1, Math.ceil(Math.max(...all) * 10) / 10), bot = Math.min(0, Math.floor(Math.min(...all) * 10) / 10);
   const x = d => L + (W - L - R) * (+d.slice(8) - 1) / (dim - 1), y = v => T + (H - T - B) * (top - v) / (top - bot);
