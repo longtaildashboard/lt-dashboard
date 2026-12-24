@@ -272,7 +272,7 @@ function viewOverview(view, f) {
   const part = !per.full;
   view.innerHTML = `
   <div class="kpis">
-    ${kpi(`Sales vs plan`, scope, k.adh, badge(k.adh), 'adh', f, [['Plan (month)', k.plan], part && ['Expected so far', k.exp_sales], ['Actual sales', k.cmcy], ['Same month last year', k.cmly]])}
+    ${kpi(`Sales vs plan`, scope, k.adh, badge(k.adh), 'adh', f, [['Plan (month)', k.plan], part && ['Expected so far', k.exp_sales], ['Actual sales', k.cmcy], ['Last year, full month', k.cmly]])}
     ${kpi('MU → zonal hub fill', f.branch ? 'whole zone' : scope, S.snap.mu ? k.mu_fill : null, S.snap.mu ? badge(k.mu_fill) : '<span class="badge mid">MU file not in</span>', 'mu_fill', f, [['Allocation', k.mu_alloc], part && ['Expected dispatch', k.mu_exp], ['Actual dispatch', k.mu_disp]])}
     ${kpi('Zonal hub → branch fill', scope, k.fill, badge(k.fill), 'fill', f, [['Allocation', k.alloc], part && ['Expected dispatch', k.exp_disp], ['Actual dispatch', k.disp]])}
     <div class="kpi"><div class="label">Branch stock<small>${esc(scope)}</small></div><div class="kpi-main"><div><div class="big">${d1(k.inv_days)}<span class="unit"> days</span></div>
