@@ -55,7 +55,9 @@ async function deriveKey(password) {
 async function load(name) {
   const raw = new Uint8Array(await get(name, 'no-cache'));
   const key = await crypto.subtle.importKey('raw', S.key, 'AES-GCM', false, ['decrypt']);
-  const gz = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(4, 16) }, key, raw.slice(16));
+  let gz;
+  try { gz = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(4, 16) }, key, raw.slice(16)); }
+  catch { const n = new Error('The dashboard password has been changed. Refresh the page and type the new one.'); n.changed = true; throw n; }
   const text = await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
   return JSON.parse(text);
 }
@@ -72,7 +74,7 @@ $('#lockForm').addEventListener('submit', async e => {
   e.preventDefault();
   $('#lockMsg').textContent = 'Opening…';
   try { await unlock($('#pw').value, $('#remember').checked); }
-  catch (err) { $('#lockMsg').textContent = err.network ? err.message : err.message.includes('password') ? 'Wrong password.' : 'Could not open the data: ' + err.message; }
+  catch (err) { $('#lockMsg').textContent = err.network ? err.message : err.changed ? 'The new data is still being published. Try again in a few minutes.' : err.message.includes('password') ? 'Wrong password.' : 'Could not open the data: ' + err.message; }
 });
 $('#logout').addEventListener('click', () => { localStorage.removeItem('ltkey'); sessionStorage.removeItem('ltkey'); location.reload(); });
 (async () => {
@@ -81,7 +83,8 @@ $('#logout').addEventListener('click', () => { localStorage.removeItem('ltkey');
   S.key = b64(saved).buffer;
   try { await start(); } catch (e) {
     if (e.network) { $('#lockMsg').textContent = e.message + ' Your password is still remembered: just refresh the page.'; return; }
-    localStorage.removeItem('ltkey'); sessionStorage.removeItem('ltkey'); S.key = null; $('#lock').hidden = false; $('#app').hidden = true; }
+    localStorage.removeItem('ltkey'); sessionStorage.removeItem('ltkey'); S.key = null; $('#lock').hidden = false; $('#app').hidden = true;
+    if (e.changed) $('#lockMsg').textContent = 'The password has been changed. Type the new one.'; }
 })();
 
 /* ------------------------------------------------------------------ start */

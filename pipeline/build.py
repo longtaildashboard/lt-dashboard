@@ -12,10 +12,13 @@ import calendar
 import datetime as dt
 import gzip
 import hashlib
+import hmac
 import json
 import os
 import re
+import shutil
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import lt_data as D
@@ -23,29 +26,124 @@ import readers as R
 
 ITERATIONS = 250_000
 KEEP_DAILY_MONTHS = 3          # older months keep only their last snapshot (+ the daily trend in the index)
+SPARE = 'spare.key'
 
 
 # ---------------------------------------------------------------- encryption
 
 class Vault:
-    """AES-256-GCM. Key = PBKDF2-SHA256(password, salt). Browser decrypts with WebCrypto."""
+    """AES-256-GCM. Key = PBKDF2-SHA256(password, salt). Browser decrypts with WebCrypto.
 
-    def __init__(self, folder, password):
+    Changing the password: every run leaves a spare key beside the data folder (SPARE), which is the data key
+    locked with SCRIPT_KEY. When DASH_PASSWORD no longer fits, the spare key opens the data and all of it is
+    locked again with the new password. If anything is wrong, the run stops and the stored files stay as they were.
+    """
+
+    def __init__(self, folder, password, script_key=None):
         self.folder = folder
+        self.relocked = 0
+        # the spare key is stored in a public place, so a short, guessable SCRIPT_KEY must not lock it
+        script_key = (script_key or '').strip()
+        script_key = script_key if len(script_key) >= 32 else ''
         info_path = os.path.join(folder, 'keyinfo.json')
         if os.path.exists(info_path):
-            info = json.load(open(info_path))
+            with open(info_path) as f:
+                info = json.load(f)
             salt = base64.b64decode(info['salt'])
+            for word in dict.fromkeys((password, password.strip())):      # a space or line end pasted by mistake
+                self.key = self._derive(word, salt, info['iterations'])
+                if self._check(self.key) == info['check']:
+                    break
+            else:
+                self._change_password(password.strip(), info, script_key)
         else:
-            salt = os.urandom(16)
-            info = {'salt': base64.b64encode(salt).decode(), 'iterations': ITERATIONS}
-        self.key = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, info['iterations'], 32)
-        check = hashlib.sha256(self.key).hexdigest()[:16]
-        if 'check' in info and info['check'] != check:
-            raise SystemExit('Wrong DASH_PASSWORD: it does not open the data already stored.')
-        info['check'] = check
-        os.makedirs(folder, exist_ok=True)
-        json.dump(info, open(info_path, 'w'))
+            os.makedirs(folder, exist_ok=True)
+            self.key = self._new_lock(folder, password.strip())
+        if script_key:
+            self._save_spare(script_key)
+
+    @staticmethod
+    def _derive(password, salt, iterations):
+        return hashlib.pbkdf2_hmac('sha256', password.encode(), salt, iterations, 32)
+
+    @staticmethod
+    def _check(key):
+        return hashlib.sha256(key).hexdigest()[:16]
+
+    def _new_lock(self, folder, password):
+        """A new salt and key; writes keyinfo.json into the folder."""
+        if not password:
+            raise SystemExit('DASH_PASSWORD is empty.')
+        salt = os.urandom(16)
+        key = self._derive(password, salt, ITERATIONS)
+        with open(os.path.join(folder, 'keyinfo.json'), 'w') as f:
+            json.dump({'salt': base64.b64encode(salt).decode(), 'iterations': ITERATIONS, 'check': self._check(key)}, f)
+        return key
+
+    # ---- spare key
+
+    def _spare_path(self):
+        return os.path.join(os.path.dirname(os.path.abspath(self.folder)), SPARE)
+
+    @staticmethod
+    def _spare_lock(script_key, salt):
+        return AESGCM(hmac.new(script_key.encode(), b'LT dashboard spare key' + salt, 'sha256').digest())
+
+    def _save_spare(self, script_key):
+        salt, iv = os.urandom(16), os.urandom(12)
+        with open(self._spare_path(), 'wb') as f:
+            f.write(b'LTS1' + salt + iv + self._spare_lock(script_key, salt).encrypt(iv, self.key, None))
+
+    def _open_spare(self, script_key, check):
+        """The key of the stored data, or None."""
+        if not script_key or not os.path.exists(self._spare_path()):
+            return None
+        with open(self._spare_path(), 'rb') as f:
+            raw = f.read()
+        try:
+            key = self._spare_lock(script_key, raw[4:20]).decrypt(raw[20:32], raw[32:], None)
+        except (InvalidTag, ValueError):
+            return None
+        return key if self._check(key) == check else None
+
+    def _change_password(self, password, info, script_key):
+        old = self._open_spare(script_key, info['check'])
+        if not old:
+            raise SystemExit('DASH_PASSWORD does not open the stored data, and there is no spare key that fits '
+                             'SCRIPT_KEY. Nothing was changed. Put the previous DASH_PASSWORD back and run once; '
+                             'after that run the password can be changed.')
+        new, was = self.folder + '.new', self.folder + '.old'
+        for d in (new, was):
+            if os.path.exists(d):
+                shutil.rmtree(d)
+        os.makedirs(new)
+        key = self._new_lock(new, password)
+        names = sorted(n for n in os.listdir(self.folder) if n != 'keyinfo.json')
+        for n in names:
+            with open(os.path.join(self.folder, n), 'rb') as f:
+                raw = f.read()
+            if not n.endswith('.bin'):
+                with open(os.path.join(new, n), 'wb') as f:
+                    f.write(raw)
+                continue
+            try:
+                body = AESGCM(old).decrypt(raw[4:16], raw[16:], None)
+            except (InvalidTag, ValueError):
+                raise SystemExit(f'Password NOT changed: the stored file {n} could not be opened. Nothing was changed.')
+            iv = os.urandom(12)
+            with open(os.path.join(new, n), 'wb') as f:
+                f.write(raw[:4] + iv + AESGCM(key).encrypt(iv, body, None))
+            with open(os.path.join(new, n), 'rb') as f:       # read it back before trusting it
+                again = f.read()
+            if AESGCM(key).decrypt(again[4:16], again[16:], None) != body:
+                raise SystemExit(f'Password NOT changed: {n} did not read back the same. Nothing was changed.')
+        if sorted(n for n in os.listdir(new) if n != 'keyinfo.json') != names:
+            raise SystemExit('Password NOT changed: some files are missing from the new copy. Nothing was changed.')
+        os.rename(self.folder, was)
+        os.rename(new, self.folder)
+        shutil.rmtree(was)
+        self.key = key
+        self.relocked = sum(n.endswith('.bin') for n in names)
 
     def save(self, name, obj):
         iv = os.urandom(12)
@@ -297,9 +395,11 @@ def summary(snap):
 # ---------------------------------------------------------------- store
 
 class Store:
-    def __init__(self, folder, password):
-        self.vault = Vault(folder, password)
+    def __init__(self, folder, password, script_key=None):
+        self.vault = Vault(folder, password, script_key)
         self.index = self.vault.load('index.bin', {'dates': {}, 'log': []})
+        if self.vault.relocked:
+            self.log(f'PASSWORD CHANGED: {self.vault.relocked} stored files locked again with the new password.')
 
     def log(self, text):
         stamp = dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)

@@ -7,6 +7,9 @@ Needs DASH_PASSWORD (the dashboard password). For mail also either SCRIPT_URL an
 gmail_script/, needs no 2-Step Verification) or MAIL_USER and MAIL_APP_PASSWORD (IMAP app password), and
 optionally MAIL_SUBJECT (only mails whose subject contains one of these comma-separated words are read;
 default: SUBJECTS below).
+
+To change the password: change DASH_PASSWORD and run. SCRIPT_KEY opens the spare key left by the run before
+(see Vault in build.py), so do not change both at the same time.
 """
 import base64
 import datetime as dt
@@ -137,7 +140,7 @@ def main():
     pw = os.environ.get('DASH_PASSWORD')
     if not pw:
         raise SystemExit('Set DASH_PASSWORD first.')
-    store = Store(os.path.join(folder, 'data'), pw)
+    store = Store(os.path.join(folder, 'data'), pw, os.environ.get('SCRIPT_KEY'))
     if mode == 'mail':
         read = from_script if os.environ.get('SCRIPT_URL') else from_mail
         read(store, os.path.join(folder, 'mail_state.json'))
